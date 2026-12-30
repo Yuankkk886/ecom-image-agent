@@ -2,6 +2,32 @@
 
 > 一个面向电商商品营销图场景的多模态 Agent Demo：支持对话式文生图、商品保真换背景、视觉识别、严格审图、知识库 RAG、长期记忆、语音输入、多模型选择、管理员/员工权限以及 Docker 部署。
 
+## 界面截图与演示案例
+
+### 1. 对话生图
+
+用户输入商品描述后，Agent 自动调用文生图模型、生成图片并执行质检，通过后在对话中显示缩略图和质检结果。
+
+![对话生图](docs/screenshots/chat-generation.png)
+
+### 2. 商品换背景前后对比
+
+下图是真实测试案例：原图为光滑白瓷马克杯，AI 将背景替换为木质咖啡馆桌面后，背景和氛围符合要求，但自动审图发现杯子釉面变成颗粒/磨砂质感，商品主体与原图不一致，因此标记为“未通过”，不会当作合格结果交付。
+
+![换背景前后对比](docs/screenshots/edit-before-after.png)
+
+### 3. 知识库与阈值检索
+
+知识库支持多库、模板下载、管理员编辑模板与检索测试；低于 `0.6` 阈值的结果只展示不注入，达到阈值的片段标记为“可注入”。
+
+![知识库检索](docs/screenshots/knowledge-base.png)
+
+### 三步演示流程
+
+1. **对话生图**：登录后进入对话页，选择模型，输入“生成一张纯白色陶瓷马克杯商品主图”，查看生成图和质检状态。
+2. **上传商品图换背景**：在输入区点击“添加商品图”，上传商品原图并描述目标场景；系统强制走图像编辑并对比商品一致性。
+3. **知识库检索**：管理员进入商品知识库，上传商品/品牌资料，检索 `hello kitty` 等关键词，查看可注入与低于阈值片段。
+
 ## 功能一览
 
 - **L2 Agent 对话**：多轮对话 + 意图理解 + OpenAI 兼容 function calling，自动选择文生图、换背景、识别商品和知识库检索
@@ -22,10 +48,12 @@
 
 | 角色 | 默认账号 | 能力 |
 |---|---|---|
-| 管理员 | `admin / Admin@123456` | 新建/删除知识库、上传/删除资料、编辑模板、使用全部功能 |
-| 员工 | `employee / Employee@123456` | 对话、画廊、查看/检索知识库、下载模板；不能新建库、上传文档或编辑模板 |
+| 管理员 | `admin / Admin@123456` | 使用全部功能；新建/删除知识库、上传/删除知识库资料、编辑模板 |
+| 员工 | `employee / Employee@123456` | 对话、上传商品图、生图/换背景、语音输入、画廊、查看/检索知识库、下载模板；可删除会话和添加/删除共享长期记忆；不能新建/删除库、上传/删除知识库资料或编辑模板 |
 
-> 部署前请修改 `ADMIN_PASSWORD`、`EMPLOYEE_PASSWORD` 和 `AUTH_SECRET`。使用 HTTPS 时设置 `COOKIE_SECURE=true`。
+> 默认账号与密码仅用于本地 Demo，请在部署前修改 `ADMIN_PASSWORD`、`EMPLOYEE_PASSWORD` 和 `AUTH_SECRET`。使用 HTTPS 时设置 `COOKIE_SECURE=true`。
+>
+> 当前会话、记忆和画廊仍是共享数据模型：员工删除会话或记忆会影响所有账号看到的数据，生产环境需要按 `user_id` 做数据隔离。
 
 ## 架构
 
@@ -110,14 +138,32 @@ Agent 主模型支持前端下拉切换；其他模型通过 `backend/.env` 配�
 
 ## 快速开始
 
+### 第 0 步（所有方式必做）：创建并填写 backend/.env
+
+在项目根目录执行：
+
+```powershell
+Copy-Item .env.example backend\.env
+notepad backend\.env
+```
+
+至少填写当前使用的 LLM 模型 Key 和 `IMAGE_API_KEY`，并修改默认账户密码与 `AUTH_SECRET`。如果未填写 Key，页面虽然能启动，但对话和生图会返回“模型未配置”。
+
 ### 方式一：Windows 一键脚本
 
 - `start_backend.bat`：创建虚拟环境、安装依赖、启动 FastAPI（`http://localhost:8000`）
 - `start_frontend.bat`：安装依赖、启动 Vite（`http://localhost:5173`）
 
-先启动后端，再启动前端。
+首次运行 `start_backend.bat` 时，如果不存在 `backend\.env`，脚本会自动从 `.env.example` 生成并提示先填写 Key；填好保存后再次运行即可。先启动后端，再启动前端。
 
 ### 方式二：手动运行
+
+先复制并填写环境变量：
+
+```powershell
+Copy-Item .env.example backend\.env
+notepad backend\.env
+```
 
 后端：
 
@@ -139,11 +185,13 @@ npm run dev
 
 ### 方式三：Docker Compose
 
-前置条件：已安装 Docker Engine 和 Docker Compose v2。
+前置条件：已安装 Docker Engine 和 Docker Compose v2，并且已完成第 0 步的 `backend/.env` 配置。
 
 ```bash
+# 如果前面还没创建过，先执行：
 cp .env.example backend/.env
 nano backend/.env
+
 docker compose up -d --build
 docker compose ps
 ```
@@ -222,27 +270,42 @@ docker compose down                             # 停止并保留挂载数据
 
 ## HTTP 接口
 
+除 `/health` 和 `/api/auth/login`、`/api/auth/me`、`/api/auth/logout` 外，其余业务接口都需要登录 Cookie。表中“登录”表示管理员和员工均可访问，“管理员”表示员工访问会返回 403。
+
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
+| GET | `/health` | 公开 | 后端健康检查 |
 | POST | `/api/auth/login` | 公开 | 登录并写入 HttpOnly Cookie |
-| GET | `/api/auth/me` | 登录 | 当前用户信息 |
+| GET | `/api/auth/me` | 公开（校验 Cookie） | 当前用户信息；未登录返回 401 |
 | POST | `/api/auth/logout` | 公开 | 清除登录 Cookie |
 | GET | `/api/models` | 登录 | LLM 模型目录与媒体模型配置 |
 | POST | `/api/chat` | 登录 | Agent 对话，可带商品图与 `model_id` |
 | POST | `/api/regenerate` | 登录 | 重放上次生图/编辑并重新审图 |
 | POST | `/api/describe` | 登录 | 视觉识别商品 |
 | POST | `/api/asr` | 登录 | 语音转文字 |
-| GET | `/api/kb/libraries` | 登录 | 知识库列表与模板元数据 |
-| POST | `/api/kb/libraries` | 管理员 | 新建知识库 |
-| DELETE | `/api/kb/libraries/{id}` | 管理员 | 删除知识库 |
-| GET | `/api/kb/libraries/{id}/template` | 登录 | 读取模板内容 |
-| PUT | `/api/kb/libraries/{id}/template` | 管理员 | 更新模板 |
-| GET | `/api/kb/libraries/{id}/template/download` | 登录 | 下载模板 |
-| POST | `/api/kb/upload` | 管理员 | 上传知识库文档 |
-| DELETE | `/api/kb/{doc_id}` | 管理员 | 删除文档及向量 |
-| POST | `/api/kb/search` | 登录 | 检索测试，返回可注入与低于阈值结果 |
 | GET | `/api/sessions` | 登录 | 会话列表 |
+| GET | `/api/sessions/{session_id}` | 登录 | 会话详情与历史消息 |
+| DELETE | `/api/sessions/{session_id}` | 登录 | 删除会话及关联图片（员工也可操作） |
+| GET | `/api/tasks` | 登录 | 历史快捷任务列表（旧快捷模式保留） |
+| GET | `/api/tasks/{task_id}` | 登录 | 单个快捷任务状态 |
+| POST | `/api/generate` | 登录 | 旧快捷模式文生图接口（保留） |
+| POST | `/api/change-bg` | 登录 | 旧快捷模式换背景接口（保留） |
+| GET | `/api/memory` | 登录 | 长期记忆列表 |
+| POST | `/api/memory` | 登录 | 手动添加长期记忆（员工也可操作） |
+| DELETE | `/api/memory/{memory_id}` | 登录 | 删除/遗忘长期记忆（员工也可操作） |
+| GET | `/api/events` | 登录 | 事件账本流水（可按 `session_id` 过滤） |
+| GET | `/api/kb/libraries` | 登录 | 知识库列表与模板元数据 |
+| POST | `/api/kb/libraries` | 管理员 | 新建知识库（自动创建模板） |
+| DELETE | `/api/kb/libraries/{lib_id}` | 管理员 | 删除知识库、文档、向量和模板 |
+| GET | `/api/kb/libraries/{lib_id}/template` | 登录 | 读取模板内容 |
+| PUT | `/api/kb/libraries/{lib_id}/template` | 管理员 | 更新模板文件名与内容 |
+| GET | `/api/kb/libraries/{lib_id}/template/download` | 登录 | 下载模板文件 |
+| POST | `/api/kb/upload` | 管理员 | 上传知识库文档并向量化 |
+| GET | `/api/kb/documents` | 登录 | 知识库文档列表（可按库过滤） |
+| DELETE | `/api/kb/{doc_id}` | 管理员 | 删除文档及其向量 |
+| POST | `/api/kb/search` | 登录 | 检索测试，返回 top-k、`injectable_hits` 和阈值信息 |
 | GET | `/api/images` | 登录 | 生成图片列表（画廊） |
+| GET | `/api/images/{filename}` | 登录 | 读取指定生成图片文件 |
 
 ## 测试
 
