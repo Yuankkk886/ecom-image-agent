@@ -1,7 +1,7 @@
 """生图服务：阿里云百炼（DashScope）。
 
 - Qwen-Image 系列（qwen-image*）：multimodal-generation 同步接口
-- Qwen-Image-Edit（换背景/编辑）：同一接口，带图片输入
+- 图像编辑（换背景/编辑）：同一接口，带参考图片输入，模型由 IMAGE_EDIT_MODEL 配置
 - 通义万相 wan 系列（wan*/wanx*）：text2image 异步接口
 """
 import asyncio
@@ -99,7 +99,7 @@ async def generate_image(
 async def edit_image(image_bytes: bytes, instruction: str, count: int = 1) -> List[bytes]:
     """
     图像编辑：保留原图主体，按指令修改（换背景 / 换场景 / 调风格）。
-    使用 IMAGE_EDIT_MODEL（默认 qwen-image-edit）。
+    使用 IMAGE_EDIT_MODEL（当前默认 qwen-image-2.0）。
     """
     if not settings.image_api_key:
         raise RuntimeError("未配置 IMAGE_API_KEY，请先在 backend/.env 中填入")

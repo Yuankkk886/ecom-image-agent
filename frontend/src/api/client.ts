@@ -1,5 +1,29 @@
 import axios from 'axios'
 
+export interface AuthUser {
+  username: string
+  role: 'admin' | 'employee'
+  display_name: string
+}
+
+export async function login(username: string, password: string) {
+  const form = new FormData()
+  form.append('username', username)
+  form.append('password', password)
+  const { data } = await axios.post<AuthUser>('/api/auth/login', form)
+  return data
+}
+
+export async function getMe() {
+  const { data } = await axios.get<AuthUser>('/api/auth/me')
+  return data
+}
+
+export async function logout() {
+  const { data } = await axios.post<{ ok: boolean }>('/api/auth/logout')
+  return data
+}
+
 export interface TaskResult {
   task_id: string
   status: string
@@ -78,18 +102,51 @@ export interface MemoryItem {
   last_used_at: string
 }
 
+export interface LLMModel {
+  id: string
+  provider: string
+  provider_label: string
+  label: string
+  model: string
+  base_url: string
+  api_key_env: string
+  configured: boolean
+  missing_config: string[]
+  supports_tools: boolean
+  is_default: boolean
+}
+
+export interface ModelCatalog {
+  default_model_id: string
+  configured_count: number
+  models: LLMModel[]
+  image_models: {
+    generate: string
+    edit: string
+    vision: string
+    vision_review: string
+  }
+}
+
+export async function listModels() {
+  const { data } = await axios.get<ModelCatalog>('/api/models')
+  return data
+}
+
 export interface ChatResult {
   session_id: string
   reply: string
   images: string[]
   reviews?: ReviewItem[]
   memorized?: MemoryItem[]
+  model?: { id: string; provider_label: string; model: string }
 }
 
-export async function chat(message: string, sessionId: string, file?: File) {
+export async function chat(message: string, sessionId: string, file?: File, modelId?: string) {
   const form = new FormData()
   form.append('message', message)
   if (sessionId) form.append('session_id', sessionId)
+  if (modelId) form.append('model_id', modelId)
   if (file) form.append('file', file)
   const { data } = await axios.post<ChatResult>('/api/chat', form)
   return data
@@ -176,6 +233,18 @@ export interface KbLib {
   description: string
   created_at: string
   doc_count: number
+  template_filename: string
+  has_template: number
+}
+
+export interface KbTemplate {
+  lib_id: string
+  filename: string
+  content: string
+  content_type: string
+  updated_by: string
+  updated_at: string
+  library_name: string
 }
 
 export interface KbHit {
@@ -184,11 +253,14 @@ export interface KbHit {
   doc_name: string
   score: number
   library: string
+  injectable: boolean
 }
 
 export interface KbSearchResult {
   matched: boolean
   hits: KbHit[]
+  injectable_hits: KbHit[]
+  injectable_count: number
   threshold: number
   library: string
   message: string
@@ -237,6 +309,16 @@ export async function createKbLibrary(name: string, description = '') {
 
 export async function deleteKbLibrary(libId: string) {
   const { data } = await axios.delete<{ ok: boolean }>(`/api/kb/libraries/${libId}`)
+  return data
+}
+
+export async function getKbTemplate(libId: string) {
+  const { data } = await axios.get<KbTemplate>(`/api/kb/libraries/${libId}/template`)
+  return data
+}
+
+export async function updateKbTemplate(libId: string, payload: { filename: string; content: string; content_type?: string }) {
+  const { data } = await axios.put<KbTemplate>(`/api/kb/libraries/${libId}/template`, payload)
   return data
 }
 

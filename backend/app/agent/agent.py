@@ -1,4 +1,4 @@
-"""L2 Agent：多轮对话 + 意图理解 + 工具调用（DeepSeek function calling）。
+"""L2 Agent：多轮对话 + 意图理解 + 工具调用（OpenAI 兼容 function calling）。
 
 用户可以和 Agent 对话，Agent 根据意图自动选择：
 - generate_image：文生图
@@ -20,15 +20,16 @@ from ..storage import save_output, save_product
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """你是"电商生图 Agent"，帮助电商卖家生成商品营销图。你可以使用以下工具：
-1. generate_image：文生图，根据商品描述、风格、需求生成新图片（不依赖商品原图）
-2. change_background：保留商品原样，把背景/场景替换成指定场景（需要商品原图）
+1. generate_image：文生图，仅在没有商品原图时生成纯创意图（不依赖商品原图）
+2. change_background：保留商品原样，把背景/场景替换成指定场景（有商品原图时必须使用）
 3. describe_product：识别当前会话中的商品并输出描述
 4. search_knowledge_base：查询商品知识库（商品卖点/规格/品牌规范/活动信息），返回相关知识点与相关度分数
 
 规则：
-- 用户上传了商品图后，涉及"给商品换场景/换背景"优先用 change_background。
-- 用户要全新图片（概念图、海报背景等）用 generate_image。
+- 商品一致性最高优先级：只要当前会话已有商品原图，所有改图、换背景、换场景、节日海报、营销图需求都必须调用 change_background，严禁调用 generate_image。
+- generate_image 仅用于当前会话没有商品原图、且用户明确需要全新创意图/概念图的场景。
 - 还没上传商品图但用户要求换背景/识别商品时，先请用户上传商品图。
+- change_background 只负责背景/环境；不要把商品描述当成重新绘制指令，场景描述应聚焦背景、光线、构图和氛围。
 - 涉及具体商品卖点、品牌规范（主色/字体/禁用词）、活动信息且你不确定时，先调用 search_knowledge_base 获取准确信息，再生成或回答。
 - search_knowledge_base 返回 matched=false 时（无论指定库还是全部库），不要编造知识库内容，按统一流程处理：
   · 用户已提供商品图/描述 → 按用户提供的信息生成，并在回复里说明是哪个库未命中（如"商品库未命中，知识库暂无该商品资料，可让负责人上传更新"）；
@@ -41,7 +42,7 @@ TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "generate_image",
-            "description": "文生图：根据商品描述、风格和需求生成一张新图片（不依赖商品原图）。",
+            "description": "文生图：仅在当前会话没有商品原图时生成全新创意图；有商品原图时禁止调用。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -57,7 +58,7 @@ TOOLS: List[dict] = [
         "type": "function",
         "function": {
             "name": "change_background",
-            "description": "保留商品原样，把背景/场景替换成指定场景（需要商品原图）。",
+            "description": "商品保真编辑：保留商品原样，仅替换背景/场景。当前会话有商品原图时，所有图像生成需求都必须调用本工具。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -155,6 +156,13 @@ class SessionStore:
 session_store = SessionStore()
 
 
+def _available_tools(session: ChatSession) -> List[dict]:
+    """商品一致性路由：有商品原图时彻底移除文生图工具，强制走图像编辑。"""
+    if session.product_path is not None:
+        return [tool for tool in TOOLS if tool["function"]["name"] != "generate_image"]
+    return TOOLS
+
+
 def _save(data: bytes) -> str:
     path = save_output(data)
     return f"/api/images/{path.name}"
@@ -164,6 +172,14 @@ async def _run_tool(name: str, args: dict, session: ChatSession) -> dict:
     """执行工具，返回给 LLM 的 JSON 结果。"""
     try:
         if name == "generate_image":
+            if session.product_path is not None:
+                return {
+                    "ok": False,
+                    "error": (
+                        "当前会话已有商品原图。为保证商品一致性，禁止调用 generate_image；"
+                        "请改用 change_background，仅描述目标背景/场景和风格。"
+                    ),
+                }
             desc = args.get("product_desc", "")
             req = args.get("requirement", "")
             style = args.get("style", "电商白底图")
@@ -171,7 +187,7 @@ async def _run_tool(name: str, args: dict, session: ChatSession) -> dict:
             imgs = await image_gen.generate_image(prompt, count=1)
             urls = [_save(img) for img in imgs]
             session.images.extend(urls)
-            session.last_tool = {"name": name, "args": args}
+            session.last_tool = {"name": name, "args": args, "model_id": llm.current_model_id()}
             reviews = []
             for data in imgs:
                 reviews.append(await review_image(None, data, f"{req} {style}"))
@@ -189,7 +205,7 @@ async def _run_tool(name: str, args: dict, session: ChatSession) -> dict:
             imgs = await change_background(session.product_path, scene, style, count=1)
             urls = [_save(img) for img in imgs]
             session.images.extend(urls)
-            session.last_tool = {"name": name, "args": args}
+            session.last_tool = {"name": name, "args": args, "model_id": llm.current_model_id()}
             original = session.product_path.read_bytes() if session.product_path else None
             reviews = []
             for data in imgs:
@@ -212,7 +228,17 @@ async def _run_tool(name: str, args: dict, session: ChatSession) -> dict:
                 return {"ok": False, "error": "检索词不能为空"}
             library = args.get("library", "全部") or "全部"
             result = await kb.search(query, library=library if library != "全部" else None)
-            return {"ok": True, **result}
+            injectable_hits = result.get("injectable_hits", [])
+            # 只把达到阈值的片段交给 LLM，低于阈值的结果仅用于页面检索测试展示。
+            return {
+                "ok": True,
+                "matched": result["matched"],
+                "threshold": result["threshold"],
+                "library": result["library"],
+                "hits": injectable_hits,
+                "below_threshold_count": len(result.get("hits", [])) - len(injectable_hits),
+                "message": result.get("message", ""),
+            }
 
         return {"ok": False, "error": f"未知工具 {name}"}
     except Exception as exc:  # noqa: BLE001
@@ -267,7 +293,7 @@ async def run_chat(
     for _ in range(5):  # 最多 5 轮工具调用
         resp = llm.chat_completion(
             await _build_context(session, query=message),
-            tools=TOOLS,
+            tools=_available_tools(session),
         )
         msg = resp.choices[0].message
         if not getattr(msg, "tool_calls", None):
@@ -331,7 +357,12 @@ async def regenerate(session_id: str) -> dict:
         return {"session_id": session_id, "reply": "没有可重新生成的内容", "images": [], "reviews": []}
 
     name, args = session.last_tool["name"], session.last_tool["args"]
-    result = await _run_tool(name, args, session)
+    model_id = session.last_tool.get("model_id")
+    if model_id:
+        with llm.use_model(model_id):
+            result = await _run_tool(name, args, session)
+    else:
+        result = await _run_tool(name, args, session)
     urls = result.get("images", [])
     reviews = result.get("reviews", [])
     failed = [r for r in reviews if not r.get("pass")]

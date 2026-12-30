@@ -1,11 +1,11 @@
 """长期记忆（跨会话用户偏好）+ 长对话上下文压缩。
 
 - 存储：SQLite memories 表（持久、不设 TTL；Redis 不参与长期记忆，只做会话缓存）
-- 抽取：对话结束后用 DeepSeek 抽取"值得长期记住"的用户偏好（过滤一次性指令）
+- 抽取：对话结束后用当前所选 LLM 抽取"值得长期记住"的用户偏好（过滤一次性指令）
 - 去重：新偏好与已有记忆做 embedding 相似度比对，相似合并（只更新最近使用）
 - 注入：对话开始前把记忆拼进系统提示（按最近使用排序，最多 INJECT_LIMIT 条）
 - 遗忘：用户删除 / 超过 MAX 条按 last_used_at 淘汰
-- L2 压缩：长对话超阈值用 DeepSeek 生成摘要（session.summary 内存缓存，可重建）
+- L2 压缩：长对话超阈值用当前所选 LLM 生成摘要（session.summary 内存缓存，可重建）
 """
 import json
 from datetime import datetime
@@ -186,7 +186,7 @@ async def get_memory_block(query: str = "", user_id: str = "", limit: int = INJE
 
 # ---------- 抽取 + 去重合并 ----------
 async def extract_preferences(conversation: str) -> List[dict]:
-    """用 DeepSeek 抽取值得长期记住的用户偏好（过滤一次性指令）。"""
+    """用当前所选 LLM 抽取值得长期记住的用户偏好（过滤一次性指令）。"""
     if not conversation.strip():
         return []
     messages = [

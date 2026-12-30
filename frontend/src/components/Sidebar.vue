@@ -6,7 +6,8 @@ const props = defineProps<{
   collapsed: boolean
   sessions: SessionMeta[]
   activeId: string
-  accent: string
+  displayName: string
+  role: string
 }>()
 
 const emit = defineEmits<{
@@ -16,10 +17,8 @@ const emit = defineEmits<{
   'delete-session': [id: string]
   'open-kb': []
   'open-memory': []
-  'change-theme': [color: string]
+  'open-settings': []
 }>()
-
-const PRESETS = ['#7c5cff', '#1a56a8', '#0ea47a', '#f59e0b']
 
 function groupLabel(dateStr: string): string {
   const d = new Date(dateStr)
@@ -46,6 +45,9 @@ function fmtTime(dateStr: string): string {
   return `${d.getMonth() + 1}月${d.getDate()}日`
 }
 
+const avatarChar = computed(() => (props.displayName || '用').slice(0, 1))
+const roleLabel = computed(() => (props.role === 'admin' ? '管理员' : '员工'))
+
 const groups = computed(() => {
   const map = new Map<string, SessionMeta[]>()
   for (const s of props.sessions) {
@@ -64,16 +66,20 @@ const groups = computed(() => {
         <div class="logo">🛍</div>
         <div>
           <div class="name">电商生图 Agent</div>
-          <div class="sub">AI 商品图生成</div>
         </div>
         <button class="collapse-btn" @click="emit('toggle')" title="折叠侧边栏">«</button>
       </div>
 
       <button class="new-btn" @click="emit('new-chat')">＋ 新建对话</button>
 
-      <button class="new-btn kb-btn" @click="emit('open-kb')">🗂 商品知识库</button>
+      <button class="new-btn kb-btn" @click="emit('open-kb')">商品知识库</button>
 
-      <button class="new-btn kb-btn" @click="emit('open-memory')">🧠 记忆</button>
+      <button class="new-btn kb-btn" @click="emit('open-memory')">记忆</button>
+
+      <div class="history-title">
+        <span>历史对话</span>
+        <span class="history-count">{{ sessions.length }}</span>
+      </div>
 
       <div class="session-scroll">
         <template v-for="[label, list] in groups" :key="label">
@@ -93,37 +99,15 @@ const groups = computed(() => {
             <div class="time">{{ fmtTime(s.updated_at) }} · {{ s.image_count }} 张图</div>
           </div>
         </template>
-        <div v-if="!sessions.length" class="empty">还没有对话，点"新建对话"开始</div>
-      </div>
-
-      <div class="theme">
-        <div class="tl">外观 · 主题色</div>
-        <div class="swatches">
-          <button
-            v-for="c in PRESETS"
-            :key="c"
-            class="sw"
-            :class="{ active: accent === c }"
-            :style="{ background: c }"
-            @click="emit('change-theme', c)"
-          ></button>
-          <label class="sw pick" title="自定义取色">
-            <input
-              type="color"
-              :value="accent"
-              @input="emit('change-theme', ($event.target as HTMLInputElement).value)"
-            />
-          </label>
-        </div>
       </div>
 
       <div class="side-foot">
-        <div class="avatar">袁</div>
-        <div>
-          <div class="u">袁雨昕</div>
-          <div class="role">前端 · Agent 方向</div>
+        <div class="avatar">{{ avatarChar }}</div>
+        <div class="user-meta">
+          <div class="u">{{ displayName }}</div>
+          <div class="user-role">{{ roleLabel }}</div>
         </div>
-        <span class="gear">⚙️</span>
+        <button type="button" class="gear" title="设置" aria-label="打开设置" @click="emit('open-settings')">⚙️</button>
       </div>
     </template>
 
@@ -141,7 +125,8 @@ const groups = computed(() => {
           :title="s.title"
           @click="emit('open-session', s.session_id)"
         ></button>
-        <div class="avatar" title="袁雨昕">袁</div>
+        <button type="button" class="r-new" title="设置" @click="emit('open-settings')">⚙️</button>
+        <div class="avatar" :title="`${displayName} · ${roleLabel}`">{{ avatarChar }}</div>
       </div>
     </template>
   </aside>

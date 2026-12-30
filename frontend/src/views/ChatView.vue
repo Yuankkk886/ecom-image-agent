@@ -1,14 +1,55 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import type { ChatMsg } from '../api/client'
+import { computed, ref } from 'vue'
+import type { ChatMsg, LLMModel } from '../api/client'
 import { asr } from '../api/client'
 import { AudioRecorder } from '../utils/audioRecorder'
 
-const props = defineProps<{ messages: ChatMsg[]; loading: boolean }>()
-const emit = defineEmits<{ send: [text: string, file: File | undefined]; regenerate: [] }>()
+interface ModelGroup {
+  provider: string
+  label: string
+  models: LLMModel[]
+}
+
+const props = defineProps<{
+  messages: ChatMsg[]
+  loading: boolean
+  models: LLMModel[]
+  selectedModel: string
+}>()
+const emit = defineEmits<{
+  send: [text: string, file: File | undefined]
+  regenerate: []
+  'change-model': [modelId: string]
+}>()
 
 const input = ref('')
 const file = ref<File | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+
+const modelGroups = computed<ModelGroup[]>(() => {
+  const groups: ModelGroup[] = []
+  for (const model of props.models) {
+    let group = groups.find((item) => item.provider === model.provider)
+    if (!group) {
+      group = { provider: model.provider, label: model.provider_label, models: [] }
+      groups.push(group)
+    }
+    group.models.push(model)
+  }
+  return groups
+})
+const selectedModelInfo = computed(() => props.models.find((item) => item.id === props.selectedModel))
+const modelSelectTitle = computed(() => {
+  const info = selectedModelInfo.value
+  if (!info) return '选择对话模型'
+  if (info.configured) return `${info.provider_label} · ${info.model}`
+  return `未配置：请在 backend/.env 设置 ${info.missing_config.join('、')}`
+})
+const canSend = computed(() => !!input.value.trim() && !props.loading && !recognizing.value)
+
+function onModelChange(e: Event) {
+  emit('change-model', (e.target as HTMLSelectElement).value)
+}
 
 // ---- 语音输入（多模态）----
 const recording = ref(false)
@@ -78,12 +119,17 @@ function cancelRecording() {
   recMsg.value = ''
 }
 
+function removeFile() {
+  file.value = null
+  if (fileInput.value) fileInput.value.value = ''
+}
+
 function send() {
   const text = input.value.trim()
-  if (!text || props.loading) return
+  if (!canSend.value) return
   emit('send', text, file.value ?? undefined)
   input.value = ''
-  file.value = null
+  removeFile()
 }
 
 function failedReasons(m: ChatMsg) {
@@ -102,8 +148,8 @@ function onPickFile(e: Event) {
       <p v-if="!messages.length" class="hint">
         上传商品图后直接说需求，例如：<br />
         "给这两台手机换成咖啡馆背景"、"生成一张白底主图"<br />
-        也可以点 🎤 直接口述需求，识别结果会回填到输入框。<br />
-        左侧可切换历史会话，底部色板可自定义主题色。
+        也可以点击右侧麦克风口述需求，识别结果会回填到输入框。<br />
+        左侧可切换历史会话，左下角设置可调整主题色。
       </p>
 
       <div v-for="(m, i) in messages" :key="i" :class="['msg', m.role]">
@@ -144,31 +190,99 @@ function onPickFile(e: Event) {
 
       <div v-if="loading" class="typing">
         <span class="dots"><span></span><span></span><span></span></span>
-        Agent 正在生成图片…（约 10-30 秒）
+        Agent 正在处理…（生图约 10-30 秒）
       </div>
     </div>
 
     <div class="composer">
-      <div class="composer-box">
-        <button
-          class="mic"
-          :class="{ active: recording }"
-          :disabled="loading || recognizing"
-          :title="recording ? '结束录音' : '语音输入（点一下开始，再点结束）'"
-          @click="toggleMic"
-        >{{ recognizing ? '…' : recording ? '⏹' : '🎤' }}</button>
-        <label class="add">
-          📷
-          <input type="file" accept="image/*" @change="onPickFile" />
-        </label>
-        <input
-          v-model="input"
-          type="text"
-          placeholder="输入你想生成的图片需求…（Enter 发送）"
-          :disabled="loading"
-          @keyup.enter="send"
-        />
-        <button class="send" :disabled="loading || !input.trim()" @click="send">发送</button>
+      <div class="composer-shell">
+        <div class="composer-input-row">
+          <input
+            v-model="input"
+            type="text"
+            placeholder="发消息或描述你的生图需求… / 添加商品图"
+            :disabled="loading"
+            @keyup.enter="send"
+          />
+        </div>
+
+        <div class="composer-toolbar">
+          <div class="composer-tools-left">
+            <label class="attach-trigger" :class="{ disabled: loading }" title="添加商品图">
+              <span class="plus-glyph">+</span>
+              <span>添加商品图</span>
+              <input
+                ref="fileInput"
+                type="file"
+                accept="image/*"
+                :disabled="loading"
+                @change="onPickFile"
+              />
+            </label>
+            <span v-if="file" class="file-chip" :title="file.name">
+              <span class="file-chip-icon">🖼</span>
+              <span class="file-chip-name">{{ file.name }}</span>
+              <button
+                type="button"
+                class="file-chip-remove"
+                :disabled="loading"
+                title="移除文件"
+                @click="removeFile"
+              >×</button>
+            </span>
+          </div>
+
+          <div class="composer-tools-right">
+            <div class="composer-model-wrap" :title="modelSelectTitle">
+              <select
+                v-if="models.length"
+                class="composer-model-select"
+                :class="{ unconfigured: selectedModelInfo && !selectedModelInfo.configured }"
+                :value="selectedModel"
+                :disabled="loading"
+                aria-label="选择对话模型"
+                @change="onModelChange"
+              >
+                <optgroup v-for="group in modelGroups" :key="group.provider" :label="group.label">
+                  <option v-for="item in group.models" :key="item.id" :value="item.id">
+                    {{ item.label }}
+                  </option>
+                </optgroup>
+              </select>
+              <span v-if="models.length" class="composer-model-chevron">›</span>
+              <span v-else class="composer-model-loading">模型加载中…</span>
+            </div>
+
+            <button
+              type="button"
+              class="composer-icon-btn mic-btn"
+              :class="{ active: recording }"
+              :disabled="loading || recognizing"
+              :title="recording ? '结束录音' : '语音输入（点一下开始，再点结束）'"
+              @click="toggleMic"
+            >
+              <span v-if="recognizing" class="mic-ellipsis">…</span>
+              <span v-else-if="recording" class="stop-square"></span>
+              <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+                <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"></path>
+              </svg>
+            </button>
+
+            <button
+              v-if="input.trim()"
+              type="button"
+              class="composer-send-btn"
+              :disabled="!canSend"
+              title="发送（Enter）"
+              @click="send"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 19V5M6 11l6-6 6 6"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
       </div>
 
       <div v-if="recording || recognizing" class="rec-bar">
@@ -180,10 +294,6 @@ function onPickFile(e: Event) {
 
       <div v-if="recMsg" class="rec-msg">{{ recMsg }}</div>
 
-      <div class="composer-hint">
-        💬 对话模式 · 📷 上传商品图（换背景自动保留商品）· 🎤 语音输入 · 会话已持久化，刷新不丢
-        <span v-if="file" style="color: var(--accent)">｜已选择：{{ file.name }}</span>
-      </div>
     </div>
   </div>
 </template>

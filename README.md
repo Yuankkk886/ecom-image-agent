@@ -4,14 +4,15 @@
 
 ## 功能一览
 
-- 💬 **L2 Agent 对话**：多轮对话 + 意图理解 + 工具调用（DeepSeek function calling），自动选择生图 / 换背景 / 识别商品
-- 🎨 **保留商品换背景**：上传商品图 → 按指令替换背景/场景，商品原样保留（qwen-image-edit）
+- 💬 **L2 Agent 对话**：多轮对话 + 意图理解 + 工具调用（OpenAI 兼容 function calling），自动选择生图 / 换背景 / 识别商品
+- 🧩 **多模型可选**：内置 DeepSeek、OpenAI、通义千问、Kimi、智谱 GLM、SiliconFlow，支持自定义 OpenAI 兼容接口；每个供应商可配置多个模型，前端切换后按会话请求路由
+- 🎨 **商品一致性优先**：当前会话已有商品原图时强制走图像编辑链路（`IMAGE_EDIT_MODEL`，当前默认 `qwen-image-2.0`），禁止降级到文生图；仅替换背景，严格锁定商品主体
 - 🖼 **文生图**：按需求生成全新图片（qwen-image-2.0 / wan 系列）
-- 👁 **视觉识别**：上传商品图自动生成描述（qwen3-vl-flash），也可在对话中询问"这是什么商品"
+- 👁 **视觉识别与审图分离**：商品识别和审图优先用 `qwen3-vl-plus`，并支持通过 `VISION_REVIEW_MODEL` 配置独立审图模型
 - 📚 **知识库（RAG，多库）**：商品库/品牌视觉规范库/活动库（负责人可自建）；Agent 按问题类型自动选库检索（相关度 ≥ 阈值才注入，默认 0.6 可配置）；指定库/全库未命中统一处理——不编造，按用户图+描述生成，缺图缺描述则请用户提供
 - 🧠 **记忆管理（跨会话偏好 + 情景反馈）**：对话后自动抽取偏好与反馈（风格/场景/品牌/习惯/反馈），embedding 去重合并、按当前消息向量检索注入；手动添加/删除（遗忘）、上限淘汰；长对话自动摘要压缩；事件账本（L1）可回放审计
 - 🎤 **语音输入（多模态）**：点 🎤 口述需求，浏览器 MediaRecorder 录音（webm/opus）→ 阿里云百炼 qwen-audio-3.0-asr-flash 转写，识别结果回填输入框可编辑后发送
-- 🔁 **半自动审图重试**：生成后自动质检（商品保真 + 需求符合度），未通过会标注原因，可手动"重新生成"
+- 🔁 **严格商品审图**：有原图时按轮廓、比例、部件数量、颜色、材质、Logo/文字逐项比对；解析失败也按不通过处理，未通过会标注原因并可手动"重新生成"
 - 💾 **会话持久化**：SQLite 落盘，后端重启 / 前端刷新不丢对话
 - ⚙️ **企业级存储**：Redis 会话/任务（Redis 不可用时自动回退 SQLite，旧会话自动迁移）
 - 🗑 **删除对话**：删除会话及其关联的商品图、生成图片
@@ -24,12 +25,12 @@ flowchart LR
     U["用户：对话 / 上传商品图"] --> FE["前端 Vue3（Codex 风格：侧边栏 + 对话流 + 输入区）"]
     FE --> BE["后端 FastAPI"]
     BE --> AG["Agent 编排（agent/agent.py）"]
-    AG --> LLM["DeepSeek V4：意图理解 / 工具调用 / 提示词"]
+    AG --> LLM["多模型 LLM：DeepSeek / OpenAI / 通义千问 / Kimi / 智谱 / 自定义兼容接口"]
     AG --> T1["工具：文生图（image_gen）"]
-    AG --> T2["工具：换背景（inpaint + qwen-image-edit）"]
+    AG --> T2["工具：换背景（inpaint + IMAGE_EDIT_MODEL）"]
     AG --> T3["工具：识别商品（qwen3-vl）"]
     FE --> ASR["语音输入：录音 → qwen-audio-3.0-asr-flash 转写"]
-    T1 --> RV["审图（review：qwen3-vl 质检）"]
+    T1 --> RV["审图（review：qwen3-vl-plus 优先 / flash 回退）"]
     T2 --> RV
     RV --> RES["结果图片 + 质检标注"]
     RES --> FE
@@ -56,10 +57,11 @@ ecom-image-agent/
 │       │   ├── agent.py       # ★ L2 Agent：工具注册表 + function calling + 会话
 │       │   └── orchestrator.py# 快捷模式任务编排（接口保留备用）
 │       └── services/
-│           ├── llm.py         # DeepSeek 对话 + qwen3-vl 视觉
+│           ├── llm.py         # 多供应商 OpenAI 兼容对话 + qwen3-vl 视觉
+│           ├── model_registry.py # 多模型目录、可用性检测与路由解析
 │           ├── image_gen.py   # 生图（qwen-image / wan 自动选接口）
-│           ├── inpaint.py     # 换背景（qwen-image-edit）
-│           ├── review.py      # 审图质检
+│           ├── inpaint.py     # 换背景（IMAGE_EDIT_MODEL，当前 qwen-image-2.0）
+│           ├── review.py      # 商品一致性严格审图（强模型优先 + flash 回退）
 │       │   └── kb.py          # 知识库（RAG）：切分/向量化/检索（阈值 0.8）
 │       │   ├── memory.py      # 长期记忆：抽取/去重/注入/遗忘 + 长对话摘要 + 向量检索
 │       │   └── ledger.py      # 事件账本（L1）：只追加流水，审计回放
@@ -107,17 +109,85 @@ npm run dev
 
 > 第一次使用：把 `.env.example` 复制为 `backend/.env` 并填入你的 API Key（见下方配置说明）。
 
+### 方式三：Docker Compose（Linux 虚拟机部署）
+
+前置条件：Linux 虚拟机已安装 Docker Engine 和 Docker Compose v2（`docker compose version` 可用）。
+
+```bash
+cd ecom-image-agent
+cp .env.example backend/.env
+nano backend/.env                 # 填入 DEEPSEEK_API_KEY、IMAGE_API_KEY 等
+docker compose up -d --build
+docker compose ps
+```
+
+访问地址：
+
+- 前端：`http://<虚拟机IP>:8080`
+- 后端健康检查（仅虚拟机本机）：`http://127.0.0.1:8000/health`
+- 接口文档（仅虚拟机本机）：`http://127.0.0.1:8000/docs`
+
+如果从宿主机访问，虚拟机防火墙需要放行 `8080` 端口，例如 Ubuntu：
+
+```bash
+sudo ufw allow 8080/tcp
+```
+
+容器结构：
+
+- `frontend`：Nginx 托管 Vue 构建产物并监听 `8080`，把 `/api/` 反向代理到 `127.0.0.1:8000`
+- `backend`：FastAPI + Uvicorn 单 worker，仅监听 `127.0.0.1:8000`
+- 两个容器使用 host 网络，兼容缺少 `br_netfilter` 的旧版 RHEL/CentOS 内核
+- `backend/data`、`backend/uploads`、`backend/outputs` 通过 Compose 挂载持久化
+- Compose 内使用 SQLite，不依赖 Redis
+
+常用运维命令：
+
+```bash
+docker compose logs -f --tail=200    # 查看日志
+docker compose restart                # 重启（不会重新加载 backend/.env）
+docker compose up -d --force-recreate backend  # 修改 backend/.env 后重建后端使其生效
+docker compose up -d --build          # 更新代码后重新构建并启动
+docker compose down                   # 停止（保留挂载数据）
+```
+
+## 账户与权限
+
+系统提供两类配置式账户：
+
+- 管理员：新建/删除知识库、上传/删除资料、编辑知识库模板、使用全部功能
+- 员工：对话、画廊、查看与检索知识库、下载模板，不能新建库或修改模板
+
+默认账户（部署后请在 `backend/.env` 修改密码并重建后端）：
+
+```env
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=Admin@123456
+EMPLOYEE_USERNAME=employee
+EMPLOYEE_PASSWORD=Employee@123456
+AUTH_SECRET=请替换为随机长字符串
+```
+
+模板保存在 SQLite 的 `kb_templates` 表中：内置库自动初始化模板，新建自定义库自动生成通用模板，管理员可在知识库页面点击“编辑模板”修改。
+
 ## 配置说明（backend/.env）
 
 | 变量 | 说明 |
 |---|---|
-| `DEEPSEEK_API_KEY` | DeepSeek 密钥（对话/意图理解/提示词） |
-| `LLM_MODEL` | 默认 `deepseek-v4-flash` |
+| `LLM_MODEL` | 默认模型 ID，推荐 `provider:model`，如 `deepseek:deepseek-chat`、`openai:gpt-4.1-mini`、`qwen:qwen-plus` |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_MODELS` | DeepSeek 密钥与模型列表，例如 `deepseek-v4-flash,deepseek-chat` |
+| `OPENAI_API_KEY` / `OPENAI_MODELS` | OpenAI 密钥与模型列表，例如 `gpt-4.1-mini,gpt-4.1` |
+| `DASHSCOPE_API_KEY` / `DASHSCOPE_MODELS` | 通义千问密钥与模型列表；未填 `DASHSCOPE_API_KEY` 时复用 `IMAGE_API_KEY` |
+| `MOONSHOT_API_KEY` / `MOONSHOT_MODELS` | Kimi / Moonshot 密钥与模型列表 |
+| `ZHIPU_API_KEY` / `ZHIPU_MODELS` | 智谱 GLM 密钥与模型列表 |
+| `SILICONFLOW_API_KEY` / `SILICONFLOW_MODELS` | SiliconFlow 密钥与模型列表 |
+| `CUSTOM_LLM_API_KEY` / `CUSTOM_LLM_BASE_URL` / `CUSTOM_LLM_MODELS` | 任意 OpenAI 兼容供应商；`CUSTOM_LLM_LABEL` 可自定义显示名 |
 | `IMAGE_API_KEY` | 阿里云百炼（DashScope）密钥（生图/换背景/视觉） |
 | `IMAGE_BASE_URL` | 默认 `https://dashscope.aliyuncs.com` |
 | `IMAGE_MODEL` | 生图模型，默认 `qwen-image-2.0`（可换 `wan2.2-t2i-flash` 更便宜） |
-| `IMAGE_EDIT_MODEL` | 换背景模型，默认 `qwen-image-edit` |
-| `VISION_MODEL` | 视觉识别/审图模型，默认 `qwen3-vl-flash` |
+| `IMAGE_EDIT_MODEL` | 换背景模型，当前默认 `qwen-image-2.0` |
+| `VISION_MODEL` | 视觉识别模型，当前默认 `qwen3-vl-plus` |
+| `VISION_REVIEW_MODEL` | 商品一致性审图模型，默认 `qwen3-vl-plus`；不可用时自动回退 `VISION_MODEL` |
 | `ASR_MODEL` | 语音识别模型，默认 `qwen-audio-3.0-asr-flash`（按音频秒数计费） |
 | `STORAGE_BACKEND` | 存储后端：`redis`（默认，企业级）/ `sqlite`（本地兜底） |
 | `REDIS_URL` | Redis 地址，默认 `redis://127.0.0.1:6379/0` |
@@ -130,7 +200,8 @@ npm run dev
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/chat` | L2 Agent 对话（可带商品图） |
+| GET | `/api/models` | 返回可配置的 LLM 模型目录与生图模型配置（不含密钥） |
+| POST | `/api/chat` | L2 Agent 对话（可带商品图、`model_id` 指定模型） |
 | POST | `/api/regenerate` | 手动重试：重放最后一次生图/换背景并重新质检 |
 | GET | `/api/sessions` | 会话列表（侧边栏） |
 | GET | `/api/sessions/{id}` | 会话详情（恢复对话） |
@@ -171,23 +242,22 @@ npm run dev
 - **记忆不存进模型**：LLM 不"记住"用户，是 Agent 每次对话前从 DB 读出记忆拼进上下文（外部记忆模式）
 - 呼应"账本与视图"：SQLite 是账本（事实源），记忆/会话/知识库都是它的视图；Redis 只是临时数据的加速层
 
-## 🧪 测试数据（本地，位于 w-s/work/）
+## 🧪 测试数据（`test-data/`）
 
 | 文件 | 说明 |
 |---|---|
-| `商品资料测试数据_200条.csv` | 20 个虚构品类 × 10 款 = 200 条（1 商品 = 1 片段），上传到「商品库」 |
-| `品牌视觉规范_20品牌.md` | 20 个虚构品牌规范（主色与商品库一致），上传到「品牌视觉规范库」 |
-| `常见商品资料_100条.csv` | 真实品牌常见商品 100 条 / 74 品牌（iPhone、美的等，本地测试用） |
-| `品牌视觉规范_真实品牌.md` | 74 个真实品牌规范（主色/字体/禁用词/LOGO/图片规范） |
+| `test-data/商品库_常见IP测试数据.csv` | 15 个常见 IP 系列 × 5 款商品，共 75 条：三丽鸥、迪士尼经典/治愈系/公主、皮克斯、宝可梦、LINE FRIENDS、吉伊卡哇、史努比、哆啦A梦、蜡笔小新、小黄人、泡泡玛特、奥特曼、变形金刚 |
+| `test-data/品牌视觉规范_常见IP测试.md` | 15 个 IP 系列的测试视觉规范（建议主色、风格、禁止项、商品适配） |
+| `test-data/generate_ip_test_data.py` | 测试数据生成脚本，可继续扩充 IP 与商品模板 |
 
-> ⚠️ 真实品牌数据仅用于本地 RAG 测试；品牌颜色/字体为**测试近似值**，正式商用必须使用品牌官方规范。
+> ⚠️ 测试数据为内部 RAG 测试构造的近似值，不是品牌官方资料。正式商用必须取得相应 IP 授权并核对品牌方最新规范，不得宣传为“官方正版”。
 
 ## Roadmap
 
 - [x] 项目骨架（前后端 + 编排层）
 - [x] L2 Agent：多轮对话 + 意图理解 + 工具调用
 - [x] 文生图 / 保留商品换背景
-- [x] 视觉识别商品（qwen3-vl-flash）
+- [x] 视觉识别商品（qwen3-vl-plus）
 - [x] 会话持久化（SQLite）+ 删除对话
 - [x] Codex 风格布局（折叠/分组/主题色/变体折叠）
 - [x] 半自动审图重试（质检标注 + 手动重新生成）
@@ -223,9 +293,9 @@ npm run dev
 - **解决**：改用 `qwen-audio-3.0-asr-flash`——同走 multimodal-generation 接口，支持 `data:audio/wav;base64,...` **Base64 直传**，无需公网 URL 和 ffmpeg，按音频秒数计费（约 0.0002 元/秒）。
 - **面试怎么讲**：体现「先读文档确认接口约束（避免无效开发）+ 选型时考虑本地/生产的适配成本」。
 
-### 4. 保留商品换背景（qwen-image-edit 链路）
+### 4. 保留商品换背景（参考图编辑链路）
 - **问题**：需求是"上传商品图 → 只换背景、商品必须原样保留"，普通文生图会把商品也改掉。
-- **解决**：拆成两条链路——纯文生图（qwen-image-2.0）和**保留商品换背景**（qwen-image-edit，输入原图 + 场景指令），由 Agent 意图理解自动选路；换背景后商品保真度经实测验证。
+- **解决**：拆成两条链路——纯文生图（qwen-image-2.0）和**保留商品换背景**（`IMAGE_EDIT_MODEL`，当前默认 `qwen-image-2.0`，输入原图 + 场景指令），由 Agent 意图理解自动选路；换背景后商品保真度经实测验证。
 - **面试怎么讲**：体现「把需求拆成可验证的能力边界，而不是一个模型硬扛所有场景」。
 
 ### 5. 半自动审图重试（成本与体验的权衡）
@@ -276,6 +346,6 @@ npm run dev
 - **面试怎么讲**：体现「外部依赖瞬时故障要容错 + 数据自愈（不是修完就完，而是让系统自己补齐）」+「向量是索引不是本体，丢了可从文本重建」。
 ## 成本提醒
 
-- 生图/换背景按张计费：`wan2.2-t2i-flash` 便宜（几分/张），`qwen-image-2.0` 稍贵但质量更好；审图每次调用 `qwen3-vl-flash` 成本几乎可忽略。
+- 生图/换背景按张计费：`wan2.2-t2i-flash` 便宜（几分/张），`qwen-image-2.0` 稍贵但质量更好；审图优先调用 `VISION_REVIEW_MODEL`（当前 `qwen3-vl-plus`），不可用时回退 `VISION_MODEL`；审图按次计费，建议重点关注高价值商品。
 - 手动"重新生成"会再生成一张并再次质检，注意控制重试次数。
 

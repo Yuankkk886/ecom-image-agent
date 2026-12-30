@@ -73,6 +73,19 @@ def init_db() -> None:
                 )
                 """
             )
+            # 知识库模板：管理员可为每个库维护上传模板
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS kb_templates (
+                    lib_id       TEXT PRIMARY KEY,
+                    filename     TEXT NOT NULL,
+                    content      TEXT NOT NULL,
+                    content_type TEXT NOT NULL DEFAULT 'text/csv; charset=utf-8',
+                    updated_by   TEXT NOT NULL DEFAULT '',
+                    updated_at   TEXT NOT NULL
+                )
+                """
+            )
             # kb_documents 加 library_id（幂等；旧数据迁移见 kb.ensure_default_libraries）
             kbcols = [r[1] for r in conn.execute("PRAGMA table_info(kb_documents)").fetchall()]
             if "library_id" not in kbcols:

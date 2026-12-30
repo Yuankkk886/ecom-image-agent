@@ -2,26 +2,61 @@
 import asyncio
 import uuid
 from datetime import datetime
+from urllib.parse import quote
 
 import httpx
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pathlib import Path
 
 from fastapi.responses import FileResponse
 
 from .. import store
+from ..auth import AuthUser, authenticate, clear_session_cookie, get_current_user, require_admin, require_user, set_session_cookie
 from ..config import settings
 from ..agent.agent import regenerate as agent_regenerate
 from ..agent.agent import run_chat, session_store
 from ..agent.orchestrator import run_change_background, run_generation, task_store
-from ..schemas import GenerateResponse, TaskResult
+from ..schemas import GenerateResponse, KbTemplateUpdate, TaskResult
 from ..services.asr import transcribe
-from ..services import kb, ledger, memory
-from ..services.llm import describe_product
+from ..services import kb, ledger, llm, memory, model_registry
 from ..storage import OUTPUT_DIR, UPLOAD_DIR, save_upload
 
-router = APIRouter(prefix="/api")
+public_router = APIRouter(prefix="/api")
+router = APIRouter(prefix="/api", dependencies=[Depends(require_user)])
+admin_router = APIRouter(prefix="/api", dependencies=[Depends(require_admin)])
+
+
+@public_router.post("/auth/login")
+async def auth_login(
+    response: Response,
+    username: str = Form(...),
+    password: str = Form(...),
+) -> dict:
+    user = authenticate(username.strip(), password)
+    if user is None:
+        raise HTTPException(401, "用户名或密码错误")
+    set_session_cookie(response, user)
+    return user.model_dump()
+
+
+@public_router.get("/auth/me")
+async def auth_me(user: AuthUser | None = Depends(get_current_user)) -> dict:
+    if user is None:
+        raise HTTPException(401, "未登录")
+    return user.model_dump()
+
+
+@public_router.post("/auth/logout")
+async def auth_logout(response: Response) -> dict:
+    clear_session_cookie(response)
+    return {"ok": True}
+
+
+@router.get("/models")
+async def list_models() -> dict:
+    """返回可用 LLM 模型目录与生图模型配置（不返回任何密钥）。"""
+    return model_registry.models_payload()
 
 
 @router.post("/generate", response_model=GenerateResponse)
@@ -139,21 +174,40 @@ async def regenerate(session_id: str = Form(...)) -> dict:
 async def chat(
     message: str = Form(...),
     session_id: str = Form(""),
+    model_id: str = Form(""),
     file: UploadFile = File(None),
 ) -> dict:
-    """L2 Agent 对话：LLM 理解意图并调用工具，返回回复与图片。"""
+    """L2 Agent 对话：按 model_id 选择供应商/模型，理解意图并调用工具。"""
     if not session_id:
         session_id = uuid.uuid4().hex
     product_bytes = file.file.read() if file is not None else None
-    return await run_chat(session_id, message, product_bytes)
+    try:
+        with llm.use_model(model_id or None) as selected:
+            result = await run_chat(session_id, message, product_bytes)
+        result["model"] = {
+            "id": selected.id,
+            "provider_label": selected.provider_label,
+            "model": selected.model,
+        }
+        return result
+    except model_registry.ModelConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except llm.LLMServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 @router.post("/describe")
 async def describe(file: UploadFile = File(...)) -> dict:
     """用视觉模型识别上传的商品图，返回描述。"""
     path = save_upload(file)
-    description = await describe_product(path.read_bytes())
-    return {"description": description}
+    try:
+        description = await llm.describe_product(path.read_bytes())
+        return {"description": description}
+    except model_registry.ModelConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:300] if exc.response is not None else str(exc)
+        raise HTTPException(502, f"百炼视觉识别调用失败：{detail}") from exc
 
 
 @router.post("/asr")
@@ -179,7 +233,7 @@ async def asr_route(
         raise HTTPException(422, "未识别到有效语音，请重试或检查音频")
     return result
 
-@router.post("/kb/libraries")
+@admin_router.post("/kb/libraries")
 async def kb_create_library(name: str = Form(...), description: str = Form("")) -> dict:
     """新建知识库（负责人操作，登录权限阶段再加校验）。"""
     try:
@@ -190,11 +244,47 @@ async def kb_create_library(name: str = Form(...), description: str = Form("")) 
 
 @router.get("/kb/libraries")
 async def kb_libraries() -> list[dict]:
-    """知识库列表（含文档数）。"""
+    """知识库列表（含文档数与模板信息）。"""
     return kb.list_libraries()
 
 
-@router.delete("/kb/libraries/{lib_id}")
+@router.get("/kb/libraries/{lib_id}/template")
+async def kb_get_template(lib_id: str) -> dict:
+    template = kb.get_template(lib_id)
+    if template is None:
+        raise HTTPException(404, "该知识库暂无模板")
+    return template
+
+
+@router.get("/kb/libraries/{lib_id}/template/download")
+async def kb_download_template(lib_id: str) -> Response:
+    template = kb.get_template(lib_id)
+    if template is None:
+        raise HTTPException(404, "该知识库暂无模板")
+    disposition = f"attachment; filename*=UTF-8''{quote(template['filename'])}"
+    return Response(
+        content=template["content"].encode("utf-8"),
+        media_type=template["content_type"],
+        headers={"Content-Disposition": disposition},
+    )
+
+
+@admin_router.put("/kb/libraries/{lib_id}/template")
+async def kb_update_template(
+    lib_id: str,
+    payload: KbTemplateUpdate,
+    admin: AuthUser = Depends(require_admin),
+) -> dict:
+    try:
+        return kb.update_template(
+            lib_id, payload.filename, payload.content,
+            content_type=payload.content_type, updated_by=admin.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@admin_router.delete("/kb/libraries/{lib_id}")
 async def kb_delete_library(lib_id: str) -> dict:
     """删除知识库及其下所有文档与向量。"""
     ok = kb.delete_library(lib_id)
@@ -228,7 +318,7 @@ async def delete_memory(memory_id: int) -> dict:
     return {"ok": memory.delete_memory(memory_id)}
 
 
-@router.post("/kb/upload")
+@admin_router.post("/kb/upload")
 async def kb_upload(
     file: UploadFile = File(...),
     library_id: str = Form(""),
@@ -265,7 +355,7 @@ async def kb_search(
     return await kb.search(query.strip(), top_k, threshold if threshold is not None else settings.kb_threshold, library or None)
 
 
-@router.delete("/kb/{doc_id}")
+@admin_router.delete("/kb/{doc_id}")
 async def kb_delete(doc_id: str) -> dict:
     """删除知识库文档及其向量。"""
     return {"ok": kb.delete_document(doc_id)}

@@ -14,3 +14,9 @@ class TaskResult(BaseModel):
     status: str  # pending / running / done / failed / not_found
     message: Optional[str] = None
     images: List[str] = []
+
+
+class KbTemplateUpdate(BaseModel):
+    filename: str
+    content: str
+    content_type: str = ""
